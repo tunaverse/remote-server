@@ -1,0 +1,21 @@
+(library (remote-server main)
+  (export serve-forever)
+  (import (chezscheme) (remote-server serving) (net) (net unix))
+
+  (define three-hours 10800)
+
+  (define (serve-forever socket-path)
+    (define (leave)
+      (delete-file socket-path)
+      (exit 0))
+    (let ([listener (unix-listen socket-path)] [server (make-server leave)])
+      (fork-thread (lambda () (end-when-abandoned server three-hours)))
+      (let accept ()
+        (let ([s (socket-accept listener)])
+          (define (close)
+            (guard (c [#t (void)]) (socket-shutdown! s)))
+          (fork-thread
+            (lambda ()
+              (serve-connection! server (lambda () (socket-receive s 65536)) (lambda (bytes) (socket-send s bytes)) close)
+              (guard (c [#t (void)]) (socket-close! s)))))
+        (accept)))))

@@ -1,0 +1,12 @@
+abort accept accept4 access atoi bind chdir chmod chown clock_gettime close closedir connect copy_file_range creat dup dup2 dup3
+endgrent endpwent execve exit fchmod fchown fcntl fdatasync flock fork free fstat fstatat fstatvfs fsync ftruncate
+getaddrinfo freeaddrinfo gai_strerror getcwd getegid geteuid getgid getgrgid getgrgid_r getgrnam getgrnam_r gethostname
+getifaddrs freeifaddrs getpeername getpgid getpgrp getpid getppid getpwnam getpwnam_r getpwuid getpwuid_r getrandom
+getsid getsockname getsockopt gettimeofday getuid getxattr htonl htons if_nametoindex inet_ntop inet_pton
+inotify_add_watch inotify_init inotify_init1 inotify_rm_watch ioctl isatty kill lchown lgetxattr link linkat listen
+listxattr localtime_r lseek lstat malloc memcmp memcpy memmove memset mkdir mkdirat mkdtemp mkfifo mkstemp mktime
+nanosleep nice ntohl ntohs open openat opendir pathconf pause pipe pipe2 poll posix_fadvise posix_fallocate pread
+pselect pwrite raise read readdir readlink readlinkat readv realpath recv recvfrom recvmsg rename renameat renameat2 rmdir
+select send sendfile sendmsg sendto setenv setpgid setsid setsockopt setxattr shutdown sigaction signal sleep socket
+socketpair stat statfs statvfs strcmp strerror strerror_r strftime strlen symlink symlinkat sync sysconf time truncate
+ttyname_r uname unlink unlinkat unsetenv usleep utime utimensat utimes waitpid write writev
