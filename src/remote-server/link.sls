@@ -9,7 +9,7 @@
 
   ;; What answers may wait behind, so small enough that a slow line still
   ;; brings one now and then.
-  (define part-size 65536)
+  (define part-size 16384)
 
   ;; A part's bytes and the few around them.
   (define longest-frame (fx+ part-size 1024))
