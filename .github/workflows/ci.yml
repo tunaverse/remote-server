@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  # Tuna runs its end of the link on all of these.
+  test:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make build
+      - run: make -k test
+        timeout-minutes: 10
+
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make server
+      - run: make test-server

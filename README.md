@@ -1,3 +1,3 @@
 # tuna-remote-server
 
-The program Tuna runs on another computer to work with files there. It contains [musl](https://musl.libc.org) (MIT).
+The program Tuna runs on another computer to work with files there. It is built from the libraries at the commits in [libraries.txt](libraries.txt), and contains [musl](https://musl.libc.org) (MIT).

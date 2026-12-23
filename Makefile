@@ -1,42 +1,47 @@
 SCHEME ?= scheme
 CAP ?=
+PODMAN ?= podman
 IMAGE ?= localhost/tuna-remote-server-build
-CBOR_DIR ?= ../chez-cbor
-HOST_DIR ?= ../chez-host
-NET_DIR ?= ../chez-net
-
-TEST_DIR ?= ../chez-test
+LIBRARIES := build/libraries
 OBJ := build/obj
-DEPENDENCIES := $(TEST_DIR)/build/obj/src:$(CBOR_DIR)/build/obj/src:$(NET_DIR)/src::$(NET_DIR)/build/obj/src
+LIBDIRS := $(LIBRARIES)/chez-cbor/src::$(OBJ)/chez-cbor:$(LIBRARIES)/chez-net/src::$(OBJ)/chez-net:$(LIBRARIES)/chez-test/src::$(OBJ)/chez-test
 TESTS := $(sort $(wildcard tests/*-test.sps))
 
-.PHONY: image server build test clean $(TESTS:%=run/%)
+.PHONY: deps image server build test test-server clean $(TESTS:%=run/%)
+
+deps:
+	@mkdir -p $(LIBRARIES)
+	@while read -r name url commit; do \
+	  d=$(LIBRARIES)/$$name; \
+	  if [ -d $$d/.git ] && [ "$$(git -C $$d rev-parse HEAD)" = "$$commit" ]; then continue; fi; \
+	  rm -rf $$d && git init -q $$d && git -C $$d fetch -q --depth 1 $$url $$commit && git -C $$d checkout -q FETCH_HEAD || exit 1; \
+	done < libraries.txt
+	$(MAKE) -C $(LIBRARIES)/chez-net layout LAYOUT=src/net/build/net/layout.ss
 
 image:
-	podman build -t $(IMAGE) .
+	$(PODMAN) build -t $(IMAGE) .
 
-# Its name is its SHA-256, by which Tuna knows it at both ends.
-server:
-	rm -rf build/libraries && mkdir -p build/libraries
-	cp -rL $(CBOR_DIR) build/libraries/chez-cbor
-	cp -rL $(HOST_DIR) build/libraries/chez-host
-	cp -rL $(NET_DIR) build/libraries/chez-net
-	podman run --rm -v $(CURDIR):/source:ro -v $(CURDIR)/build/libraries:/libraries-in:ro -v $(CURDIR)/build:/out $(IMAGE) \
+server: deps image
+	$(PODMAN) run --rm -v $(CURDIR):/source:ro -v $(CURDIR)/$(LIBRARIES):/libraries-in:ro -v $(CURDIR)/build:/out $(IMAGE) \
 	  sh -c 'sh /source/program/build.sh && cp /build/tuna-remote-server /out/tuna-remote-server'
-	cp build/tuna-remote-server build/$$(sha256sum < build/tuna-remote-server | cut -c1-64)
 	ls -l build/tuna-remote-server
+	sha256sum build/tuna-remote-server
 
-build:
-	$(CAP) $(SCHEME) -q --libdirs '$(DEPENDENCIES)' --script build.ss
+build: deps
+	$(CAP) $(SCHEME) -q --libdirs '$(LIBDIRS)' --script build.ss
 
 test: $(TESTS:%=run/%)
 
 $(TESTS:%=run/%): run/%: build
 	@err=$$(mktemp); \
-	$(CAP) $(SCHEME) --libdirs 'src::$(OBJ)/src:$(DEPENDENCIES)' --program ./$(OBJ)/$(*:.sps=.so) 2> $$err; \
+	$(CAP) $(SCHEME) --libdirs 'src::$(OBJ)/src:$(LIBDIRS)' --program ./$(OBJ)/$(*:.sps=.so) 2> $$err; \
 	status=$$?; cat $$err >&2; \
 	if [ $$status -ne 0 ] || [ -s $$err ]; then rm -f $$err; echo "FAIL $*" >&2; exit 1; fi; \
 	rm -f $$err
+
+# Not part of test: the program is for Linux on x86-64 alone.
+test-server: build
+	$(CAP) timeout 60 $(SCHEME) --libdirs 'src::$(OBJ)/src:$(LIBDIRS)' --script tests/program.ss build/tuna-remote-server
 
 clean:
 	rm -rf build

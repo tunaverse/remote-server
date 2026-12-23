@@ -1,0 +1,24 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make server
+      - run: make test-server
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=tuna-remote-server-linux-x86_64
+          cp build/tuna-remote-server "$asset"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "SHA-256 of $asset: $(sha256sum < "$asset" | cut -c1-64)" "$asset"

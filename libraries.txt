@@ -1,0 +1,4 @@
+chez-cbor https://github.com/jaybonthius/chez-cbor.git 0ec5fba7f73dcdadb75425c59d530d06af55bf91
+chez-host https://github.com/jaybonthius/chez-host.git ead147b259339a2652c8be69e8106c33d3f6b0e9
+chez-net https://github.com/jaybonthius/chez-net.git c72ab5df0f71de8a6f8c0be08e9fcfe96ac7cb81
+chez-test https://github.com/jaybonthius/chez-test.git 0b4c95f0722ae00eb52c41c71381aa067e06e546
