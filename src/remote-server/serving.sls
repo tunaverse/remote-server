@@ -103,6 +103,7 @@
              (and (current? s c) (begin (outgoing-received! (server-outgoing s) (vector-ref message 1)) #t)))]
           [(there?)
            (with-server s (and (current? s c) (begin (connection-answer?-set! c #t) (changed! s) #t)))]
+          [(goodbye) (when (with-server s (current? s c)) ((server-leave s))) #f]
           [(part)
            (with-server s
              (and (current? s c)
@@ -145,8 +146,7 @@
          (hashtable-set! (server-jobs s) (job-number j) j)
          (server-starts-set! s (append (server-starts s) (list (cons j message)))))]
       [(send) (let ([j (job)]) (when j (job-inputs-set! j (append (job-inputs j) (list (vector-ref message 2))))))]
-      [(stop) (let ([j (job)]) (when j (job-stopped?-set! j #t)))]
-      [(goodbye) ((server-leave s))]))
+      [(stop) (let ([j (job)]) (when j (job-stopped?-set! j #t)))]))
 
   (define (ended! s j ended)
     (when (with-server s

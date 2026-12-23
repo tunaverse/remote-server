@@ -6,7 +6,7 @@
 
   (define (serve-forever socket-path)
     (define (leave)
-      (delete-file socket-path)
+      (for-each (lambda (ending) (delete-file (string-append (path-root socket-path) ending))) '(".socket" ".lock" ".log"))
       (exit 0))
     (let ([listener (unix-listen socket-path)] [server (make-server leave)])
       (fork-thread (lambda () (end-when-abandoned server three-hours)))
