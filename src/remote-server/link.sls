@@ -1,5 +1,7 @@
 (library (remote-server link)
   (export
+    answer-seconds
+
     frame make-frame-reader
 
     make-outgoing outgoing-add! outgoing-received! outgoing-after outgoing-empty?
@@ -10,6 +12,9 @@
   ;; What answers may wait behind, so small enough that a slow line still
   ;; brings one now and then.
   (define part-size 16384)
+
+  ;; How long an end that is given part after part may go without saying so.
+  (define answer-seconds 1)
 
   ;; A part's bytes and the few around them.
   (define longest-frame (fx+ part-size 1024))

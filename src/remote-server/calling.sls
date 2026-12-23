@@ -21,10 +21,10 @@
   (define-record-type caller
     (sealed #t)
     (fields (mutable phase) (mutable outgoing) (mutable incoming) (mutable read-frames) (mutable server) (mutable greeting)
-            (mutable jobs) (mutable heard) (mutable asked-if-there?) (mutable dialed) (mutable user-asked?) (mutable login-seconds))
+            (mutable jobs) (mutable heard) (mutable asked-if-there?) (mutable dialed) (mutable user-asked?) (mutable login-seconds) (mutable answered))
     (protocol
       (lambda (new)
-        (lambda () (new 'idle (make-outgoing) (make-incoming) #f #f 0 0 0 #f 0 #f #f)))))
+        (lambda () (new 'idle (make-outgoing) (make-incoming) #f #f 0 0 0 #f 0 #f #f 0)))))
 
   (define (waits? c) (or (> (caller-jobs c) 0) (not (outgoing-empty? (caller-outgoing c)))))
 
@@ -82,18 +82,18 @@
 
   (define (caller-heard! c now bytes)
     (heard! c now)
-    (let next ([data ((caller-read-frames c) bytes)] [part? #f] [actions '()])
+    (let next ([data ((caller-read-frames c) bytes)] [answer? #f] [actions '()])
       (if (null? data)
           (append (apply append (reverse actions))
-            (if part? (list (cons 'write (frame (vector 'received (incoming-count (caller-incoming c)))))) '()))
+            (if (and answer? (begin (caller-answered-set! c now) #t)) (list (cons 'write (frame (vector 'received (incoming-count (caller-incoming c)))))) '()))
           (let ([d (car data)])
             (case (vector-ref d 0)
-              [(welcome) (next (cdr data) part? (cons (welcomed! c now (vector-ref d 1) (vector-ref d 2)) actions))]
-              [(received) (outgoing-received! (caller-outgoing c) (vector-ref d 1)) (next (cdr data) part? actions)]
+              [(welcome) (next (cdr data) answer? (cons (welcomed! c now (vector-ref d 1) (vector-ref d 2)) actions))]
+              [(received) (outgoing-received! (caller-outgoing c) (vector-ref d 1)) (next (cdr data) answer? actions)]
               [(part)
                (let-values ([(message whole?) (incoming-take! (caller-incoming c) (vector-ref d 1) (vector-ref d 2) (vector-ref d 3))])
                  (when (and whole? (eq? (vector-ref message 0) 'end)) (caller-jobs-set! c (- (caller-jobs c) 1)))
-                 (next (cdr data) #t (if whole? (cons (list (cons 'message message)) actions) actions)))]
+                 (next (cdr data) (or answer? whole? (>= now (+ (caller-answered c) answer-seconds))) (if whole? (cons (list (cons 'message message)) actions) actions)))]
               [else (error 'caller-heard! "not a message of the link" d)])))))
 
   ;; REFUSED? when another login would be refused too.

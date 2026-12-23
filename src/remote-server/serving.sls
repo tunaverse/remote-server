@@ -10,7 +10,7 @@
   ;; ahead of everything, since the other end goes by it.
   (define-record-type connection
     (sealed #t)
-    (fields send close (mutable pending) (mutable answer?)))
+    (fields send close (mutable pending) (mutable answer?) (mutable answered)))
 
   (define-record-type server
     (sealed #t)
@@ -32,6 +32,8 @@
 
   (define (changed! s) (condition-broadcast (server-changed s)))
 
+  (define (seconds) (let ([t (current-time 'time-monotonic)]) (+ (time-second t) (/ (time-nanosecond t) 1e9))))
+
   (define (wait s) (condition-wait (server-changed s) (server-mutex s)))
 
   (define (say! s message)
@@ -51,6 +53,7 @@
           [(not (current? s c)) #f]
           [(connection-answer? c)
            (connection-answer?-set! c #f)
+           (connection-answered-set! c (seconds))
            (frame (vector 'received (incoming-count (server-incoming s))))]
           [(pair? (connection-pending c))
            (let ([f (car (connection-pending c))])
@@ -91,7 +94,7 @@
   ;; Serves one connection to its end: RECEIVE returns the next bytes or
   ;; the end of file, SEND takes bytes and CLOSE ends both.
   (define (serve-connection! s receive send close)
-    (let ([c (make-connection send close '() #f)] [read-frames (make-frame-reader)])
+    (let ([c (make-connection send close '() #f 0)] [read-frames (make-frame-reader)])
       ;; Whether to go on.
       (define (take! message)
         (case (vector-ref message 0)
@@ -107,10 +110,12 @@
           [(part)
            (with-server s
              (and (current? s c)
-                  (let-values ([(message whole?)
+                  (let-values ([(whole whole?)
                                 (incoming-take! (server-incoming s) (vector-ref message 1) (vector-ref message 2) (vector-ref message 3))])
-                    (when whole? (heed! s message))
-                    (connection-answer?-set! c #t)
+                    (when whole? (heed! s whole))
+                    ;; An answer for each part would be hundreds for a large file.
+                    (when (or (vector-ref message 2) (>= (seconds) (+ (connection-answered c) answer-seconds)))
+                      (connection-answer?-set! c #t))
                     (changed! s)
                     #t)))]
           [else #f]))
