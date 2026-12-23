@@ -171,7 +171,7 @@
       (let ([j (car start)])
         (let-values ([(what number libraries imports source names input) (apply values (vector->list (cdr start)))])
           (let ([p (guard (c [#t (ended! s j (raised c)) #f])
-                     (for-each (lambda (form) (eval form (scheme-environment))) libraries)
+                     (for-each (lambda (form) (eval form (interaction-environment))) libraries)
                      (eval (if (null? imports) source `(let () (import ,@imports) ,source)) (scheme-environment)))])
             (when p (fork-thread (lambda () (run-job s j p names input))))))))
     (start-jobs s))

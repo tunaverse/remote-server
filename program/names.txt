@@ -1,4 +1,4 @@
-abort accept accept4 access atoi bind chdir chmod chown clock_gettime close closedir connect copy_file_range creat dup dup2 dup3
+_exit abort accept accept4 access atoi bind chdir chmod chown clock_gettime close closedir connect copy_file_range creat dup dup2 dup3
 endgrent endpwent execve exit fchmod fchown fcntl fdatasync flock fork free fstat fstatat fstatvfs fsync ftruncate
 getaddrinfo freeaddrinfo gai_strerror getcwd getegid geteuid getgid getgrgid getgrgid_r getgrnam getgrnam_r gethostname
 getifaddrs freeifaddrs getpeername getpgid getpgrp getpid getppid getpwnam getpwnam_r getpwuid getpwuid_r getrandom

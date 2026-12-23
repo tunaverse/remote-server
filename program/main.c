@@ -71,7 +71,6 @@ static int serve(const char *program) {
   dup2(nothing, 1);
   dup2(log, 2);
   unlink(socket_path);
-  umask(077);
   const char *arguments[] = { program, socket_path, 0 };
   Sscheme_init(0);
   Sregister_boot_file_bytes("petite", petite_start, petite_end - petite_start);
