@@ -21,16 +21,19 @@
   (define-record-type caller
     (sealed #t)
     (fields (mutable phase) (mutable outgoing) (mutable incoming) (mutable read-frames) (mutable server) (mutable greeting)
-            (mutable jobs) (mutable heard) (mutable asked-if-there?) (mutable dialed) (mutable user-asked?) (mutable login-seconds) (mutable answered))
+            (mutable jobs) (mutable heard) (mutable asked-if-there?) (mutable dialed) (mutable user-asked?) (mutable login-seconds) (mutable timed-out?) (mutable answered))
     (protocol
       (lambda (new)
-        (lambda () (new 'idle (make-outgoing) (make-incoming) #f #f 0 0 0 #f 0 #f #f 0)))))
+        (lambda () (new 'idle (make-outgoing) (make-incoming) #f #f 0 0 0 #f 0 #f #f #f 0)))))
 
   (define (waits? c) (or (> (caller-jobs c) 0) (not (outgoing-empty? (caller-outgoing c)))))
 
-  ;; A login that never came about says nothing of how long one takes.
+  ;; Short, so that a login begun while the network is gone gives way to
+  ;; the next. But the network may have become slower than it was at first,
+  ;; so after one that ran out of time each gets as long as the first did.
   (define (login-limit c)
-    (let ([taken (caller-login-seconds c)]) (if taken (max silence (* 3 taken)) first-login-seconds)))
+    (let* ([taken (caller-login-seconds c)] [limit (if taken (max silence (* 3 taken)) first-login-seconds)])
+      (if (caller-timed-out? c) (max limit first-login-seconds) limit)))
 
   (define (writes frames) (map (lambda (f) (cons 'write f)) frames))
 
@@ -77,6 +80,7 @@
       (if new? (forget! c) (outgoing-received! (caller-outgoing c) received))
       (unless (or (caller-login-seconds c) (caller-user-asked? c)) (caller-login-seconds-set! c (- now (caller-dialed c))))
       (caller-server-set! c id)
+      (caller-timed-out?-set! c #f)
       (caller-phase-set! c 'up)
       (append (if new? '((new-server)) '()) '((up)) (writes (outgoing-after (caller-outgoing c) 0)))))
 
@@ -116,7 +120,6 @@
       [(resting) (+ (caller-dialed c) silence)]
       [else #f]))
 
-  ;; How long until caller-tick! has something to do, or #f.
   (define (caller-wait c now)
     (let ([at (due c)]) (and at (max 0 (- at now)))))
 
@@ -128,4 +131,6 @@
         [(and (eq? (caller-phase c) 'up) (not (caller-asked-if-there? c)))
          (caller-asked-if-there?-set! c #t)
          (list (cons 'write (frame (vector 'there?))))]
-        [else (cons '(close) (caller-lost! c now #f))]))))
+        [else
+         (when (eq? (caller-phase c) 'dialing) (caller-timed-out?-set! c #t))
+         (cons '(close) (caller-lost! c now #f))]))))

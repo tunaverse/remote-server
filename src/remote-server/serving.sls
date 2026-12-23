@@ -15,11 +15,11 @@
   (define-record-type server
     (sealed #t)
     (fields id leave mutex changed jobs (mutable outgoing) (mutable incoming) (mutable greeting) (mutable connection)
-            (mutable starts))
+            (mutable starts) (mutable leaving?))
     (protocol
       (lambda (new)
         (lambda (leave)
-          (let ([s (new (random-id) leave (make-mutex) (make-condition) (make-eqv-hashtable) (make-outgoing) (make-incoming) 0 #f '())])
+          (let ([s (new (random-id) leave (make-mutex) (make-condition) (make-eqv-hashtable) (make-outgoing) (make-incoming) 0 #f '() #f)])
             (fork-thread (lambda () (start-jobs s)))
             s)))))
 
@@ -78,7 +78,7 @@
   ;; may arrive after it.
   (define (greeted s c greeting id received)
     (let ([old (with-server s
-                 (and (> greeting (server-greeting s))
+                 (and (not (server-leaving? s)) (> greeting (server-greeting s))
                       (let ([old (server-connection s)])
                         (server-greeting-set! s greeting)
                         (if (equal? id (server-id s)) (outgoing-received! (server-outgoing s) received) (begin-again! s))
@@ -106,7 +106,7 @@
              (and (current? s c) (begin (outgoing-received! (server-outgoing s) (vector-ref message 1)) #t)))]
           [(there?)
            (with-server s (and (current? s c) (begin (connection-answer?-set! c #t) (changed! s) #t)))]
-          [(goodbye) (when (with-server s (current? s c)) ((server-leave s))) #f]
+          [(goodbye) (when (with-server s (current? s c)) (leave-when-done! s)) #f]
           [(part)
            (with-server s
              (and (current? s c)
@@ -136,7 +136,7 @@
     (define step 60)
     (let loop ([alone 0])
       (cond
-        [(>= alone seconds) ((server-leave s))]
+        [(>= alone seconds) (leave-when-done! s)]
         [else
          (sleep (make-time 'time-duration 0 step))
          (loop (if (with-server s (server-connection s)) 0 (+ alone step)))])))
@@ -157,7 +157,19 @@
     (when (with-server s
             (and (eq? j (hashtable-ref (server-jobs s) (job-number j) #f))
                  (begin (hashtable-delete! (server-jobs s) (job-number j)) #t)))
-      (say! s (vector 'end (job-number j) ended))))
+      (say! s (vector 'end (job-number j) ended))
+      (when (with-server s (done? s)) ((server-leave s)))))
+
+  (define (done? s) (and (server-leaving? s) (fx= 0 (hashtable-size (server-jobs s)))))
+
+  ;; A save may be writing its file in place. A job that waits for input
+  ;; gets no more, so it ends too.
+  (define (leave-when-done! s)
+    (when (with-server s
+            (server-leaving?-set! s #t)
+            (changed! s)
+            (done? s))
+      ((server-leave s))))
 
   (define (raised c)
     (vector 'raised
@@ -192,7 +204,7 @@
             (let ([v (with-server s
                        (let next ()
                          (cond
-                           [(job-stopped? j) end]
+                           [(or (job-stopped? j) (server-leaving? s)) end]
                            [(pair? (job-inputs j))
                             (let ([v (car (job-inputs j))])
                               (job-inputs-set! j (cdr (job-inputs j)))

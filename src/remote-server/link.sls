@@ -16,7 +16,6 @@
   ;; How long an end that is given part after part may go without saying so.
   (define answer-seconds 1)
 
-  ;; A part's bytes and the few around them.
   (define longest-frame (fx+ part-size 1024))
 
   (define (joined a b)
@@ -60,7 +59,6 @@
 
   (define (outgoing-empty? o) (null? (outgoing-kept o)))
 
-  ;; The frames of MESSAGE, for a connection to send.
   (define (outgoing-add! o message)
     (let* ([bytes (datum->cbor message)] [n (bytevector-length bytes)])
       (let loop ([at 0] [frames '()])
