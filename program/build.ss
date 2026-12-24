@@ -2,14 +2,14 @@
 (define objects "/build/objects")
 (library-directories
   (map (lambda (source) (cons source (string-append objects source)))
-       '("/source/src" "/libraries/chez-cbor/src" "/libraries/chez-net/src" "/libraries/chez-host/src")))
+       '("/source/src" "/libraries/chez-cbor/src" "/libraries/chez-net/src" "/libraries/chez-host/src" "/libraries/chez-process/src")))
 (compile-imported-libraries #t)
 (compile-file-message #f)
 (optimize-level 2)
 (generate-inspector-information #f)
 
-;; (host) and (cbor) are here for the jobs too, whose own libraries import them.
-(define wanted '((remote-server main) (host) (cbor)))
+;; The last ones are here for the jobs, whose own libraries import them.
+(define wanted '((remote-server main) (host) (cbor) (net) (net unix) (process) (remote-server job)))
 
 (define ordered
   (let loop ([left wanted] [done '()])
@@ -29,7 +29,25 @@
     (for-each (lambda (form) (write form p) (newline p))
       '((import (chezscheme))
         (suppress-greeting #t)
-        (scheme-start (lambda (socket-path) ((eval 'serve-forever (environment '(remote-server main))) socket-path))))))
+        (scheme-start
+          (lambda (what . arguments)
+            (if (string=? what "--script")
+                (let ([leave (exit-handler)])
+                  ;; Chez's own handler leaves what the script printed in
+                  ;; the port.
+                  (exit-handler
+                    (lambda status
+                      (flush-output-port (console-output-port))
+                      (flush-output-port (console-error-port))
+                      (apply leave status)))
+                  (command-line-arguments (cdr arguments))
+                  (load (car arguments))
+                  (exit 0))
+                (begin
+                  (command-line arguments)
+                  ;; All it needs is in the program.
+                  (library-directories '())
+                  (apply (eval 'serve-forever (environment '(remote-server main))) arguments))))))))
   'replace)
 (compile-file "/build/start.ss" "/build/start.so")
 (apply make-boot-file "/build/server.boot" '("scheme" "petite")

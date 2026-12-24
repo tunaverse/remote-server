@@ -1,37 +1,4 @@
-(import (chezscheme) (test) (remote-server calling) (remote-server serving) (remote-server link))
-
-;; Both ends of the link in one process, over a line that is cut, delays
-;; what it carries and lets an old connection's bytes come late. The
-;; caller's seconds pass FASTER times as fast as the clock's.
-(define faster 50)
-
-(define (now)
-  (let ([t (current-time 'time-monotonic)]) (* faster (+ (time-second t) (/ (time-nanosecond t) 1e9)))))
-
-(define (pause seconds) (sleep (make-time 'time-duration (exact (floor (* 1e9 (/ seconds faster)))) 0)))
-
-(define-record-type pipe (fields mutex changed (mutable chunks) (mutable closed?))
-  (protocol (lambda (new) (lambda () (new (make-mutex) (make-condition) '() #f)))))
-
-(define (pipe-put! p v)
-  (with-mutex (pipe-mutex p)
-    (pipe-chunks-set! p (append (pipe-chunks p) (list (cons (now) v))))
-    (condition-broadcast (pipe-changed p))))
-
-(define (pipe-close! p) (with-mutex (pipe-mutex p) (pipe-closed?-set! p #t) (condition-broadcast (pipe-changed p))))
-
-;; What was put DELAY seconds ago, but nothing while the line is cut.
-(define (pipe-take! p delay cut?)
-  (let next ()
-    (let ([v (with-mutex (pipe-mutex p)
-               (cond
-                 [(and (pair? (pipe-chunks p)) (not (cut?)) (>= (now) (+ delay (caar (pipe-chunks p)))))
-                  (let ([v (cdar (pipe-chunks p))]) (pipe-chunks-set! p (cdr (pipe-chunks p))) v)]
-                 [(and (null? (pipe-chunks p)) (pipe-closed? p)) (eof-object)]
-                 [else #f]))])
-      (or v (begin (pause .05) (next))))))
-
-(define (random-bytes n) (let ([bv (make-bytevector n)]) (do ([i 0 (+ i 1)]) ((= i n) bv) (bytevector-u8-set! bv i (random 256)))))
+(import (chezscheme) (test) (line) (remote-server calling) (remote-server serving))
 
 ;; Each job is echoed with its number once, and counts its starts.
 (define worker '(lambda (name input emit) (emit (cons name input))))
@@ -47,7 +14,7 @@
       (let ([t (- (now) start)])
         (and (or (= one-way 2) (= one-way way))
              (exists (lambda (cut) (<= (car cut) t (+ (car cut) (cdr cut)))) cuts)))))
-  (define server (make-server void))
+  (define server (make-server void now install-in-memory!))
   (define line #f)                      ; the caller's connection: (up . down)
   (define asked '()) (define answered '()) (define dead 0) (define dials 0) (define events '()) (define up? #f)
   (define (act! actions)
@@ -75,15 +42,15 @@
         (lambda ()
           ;; A login is itself a few trips.
           (pipe-put! (cdr mine) 'login)
-          (let ([ready (pipe-take! (cdr mine) .8 (cut? 0))])
+          (let ([ready (pipe-take! (cdr mine) (lambda () .8) (cut? 0))])
             (let ([s server])
               (fork-thread
                 (lambda ()
-                  (serve-connection! s (lambda () (pipe-take! (car mine) .1 (cut? 1))) (lambda (bv) (pipe-put! (cdr mine) bv))
+                  (serve-connection! s (lambda () (pipe-take! (car mine) (lambda () .1) (cut? 1))) (lambda (bv) (pipe-put! (cdr mine) bv))
                     (lambda () (pipe-close! (cdr mine)) (pipe-close! (car mine)))))))
             (with-mutex m (when (eq? line mine) (act! (caller-connected! c (now)))))
             (let loop ()
-              (let ([v (pipe-take! (cdr mine) .1 (cut? 0))])
+              (let ([v (pipe-take! (cdr mine) (lambda () .1) (cut? 0))])
                 (with-mutex m
                   (when (eq? line mine)
                     (if (eof-object? v)
@@ -97,11 +64,11 @@
       (when ask?
         (let ([input (random-bytes (if (= 0 (random 5)) 200000 (random 200)))])
           (set! asked (cons (list n n input) asked))
-          (act! (caller-say! c (now) (vector 'start n '() '() worker n input))))))
+          (act! (caller-say! c (now) (vector 'start n '() '() worker n input) #f)))))
     (when (and deaths? (= 0 (random 400)))
       ;; The connection ends as its server does.
       (with-mutex m
-        (set! server (make-server void))
+        (set! server (make-server void now install-in-memory!))
         (when line (pipe-close! (cdr line)))))
     (pause .1)
     (let ([idle? (with-mutex m (and (> (- (now) start) schedule-seconds) (not (caller-wait c (now)))))])

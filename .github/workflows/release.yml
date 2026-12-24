@@ -21,4 +21,4 @@ jobs:
           asset=tuna-remote-server-linux-x86_64
           cp build/tuna-remote-server "$asset"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes "SHA-256 of $asset: $(sha256sum < "$asset" | cut -c1-64)" "$asset"
+            --notes "SHA-256 of $asset: $(sha256sum < "$asset" | cut -c1-64)" "$asset" NOTICES
