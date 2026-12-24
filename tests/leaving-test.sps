@@ -27,14 +27,14 @@
 (define (text) (if (file-exists? file) (call-with-input-file file read) #f))
 
 (define (frames-of o deadline)
-  (let ([f (outgoing-next! o deadline)]) (if f (cons f (frames-of o deadline)) '())))
+  (let ([f (outgoing-next! o 0 deadline)]) (if f (cons f (frames-of o deadline)) '())))
 
 (define start
   (case-lambda
-    [(o number worker) (outgoing-add! o (vector 'start number '() '((chezscheme)) worker file #f) #f) (frames-of o #f)]
+    [(o number worker) (outgoing-add! o (vector 'start number '() '((chezscheme)) worker file #f) #f #f) (frames-of o #f)]
     ;; As one that must have begun BY that second of the server's clock.
     [(o number worker by)
-     (outgoing-add! o (vector 'start number '() '((chezscheme) (remote-server job)) worker file #f) by)
+     (outgoing-add! o (vector 'start number '() '((chezscheme) (remote-server job)) worker file #f) by #f)
      (frames-of o values)]))
 
 (test "a goodbye lets the job that is writing end, and a job that waits for input keeps nothing alive"

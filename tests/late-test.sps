@@ -17,15 +17,6 @@
 (define worker '(lambda (name input emit) ((getprop 'late-test 'ran! #f) name) (emit name)))
 
 (define-record-type asked (fields number command? at))
-(define-record-type trouble (fields kind from to))
-
-(define (random-troubles)
-  (let loop ([at 8.0] [found '()])
-    (if (> at schedule-seconds)
-        found
-        (let ([to (+ at (random 30.0))])
-          (loop (+ to 4.0 (random 15.0))
-            (cons (make-trouble (vector-ref '#(up down both slow box-sleeps tuna-sleeps) (random 6)) at to) found))))))
 
 ;; Returns what went wrong, the longest time from asking a command to its
 ;; run, and how many commands ended, were not done and are not known.
@@ -36,17 +27,13 @@
   ;; of the loop below.
   (define deaths (if deaths? (list-sort < (list (random (inexact schedule-seconds)) (random (inexact schedule-seconds)))) '()))
   (define start (now))
-  (define troubles (random-troubles))
-  (define (troubled? . kinds)
-    (let ([t (- (now) start)])
-      (exists (lambda (x) (and (memq (trouble-kind x) kinds) (<= (trouble-from x) t (trouble-to x)))) troubles)))
-  (define (delay) (if (troubled? 'slow) 3.5 .1))
+  (define troubled? (random-troubles start schedule-seconds))
   ;; The server's clock has its own beginning.
   (define skew (- (random 100000.0) 50000.0))
   (define (box-clock) (+ (now) skew))
   (define (new-server) (make-server void box-clock install-in-memory!))
   (define server (new-server))
-  (define line #f)                      ; the caller's connection: (up . down)
+  (define line #f)
   (define told (make-eqv-hashtable))
   (define all '())
   (define (tell! n how) (hashtable-update! told n (lambda (told) (cons (cons how (now)) told)) '()))
@@ -56,7 +43,7 @@
         (case (car a)
           [(dial) (dial!)]
           [(close) (set! line #f)]
-          [(write) (when line (pipe-put! (car line) (cdr a)))]
+          [(write) (when line (line-put! line (cdr a)))]
           [(message) (when (eq? (vector-ref (cdr a) 0) 'end) (tell! (vector-ref (cdr a) 1) (if (eq? 'not-done (vector-ref (cdr a) 2)) 'not-done 'ended)))]
           [(late) (tell! (vector-ref (cdr a) 1) 'not-done)]
           [(new-server failed)
@@ -66,29 +53,14 @@
                  (unless (hashtable-contains? told n) (tell! n (if (memv n (cdr a)) 'not-done 'unknown)))))
              all)]))
       actions))
-  (define (dial!)
-    (let ([mine (cons (make-pipe) (make-pipe))])
-      (set! line mine)
-      (fork-thread
-        (lambda ()
-          (pipe-put! (cdr mine) 'login)
-          (pipe-take! (cdr mine) (lambda () (* 8 (delay))) (lambda () (troubled? 'up 'down 'both 'box-sleeps 'tuna-sleeps)))
-          (let ([s server])
-            (fork-thread
-              (lambda ()
-                (serve-connection! s
-                  (lambda () (pipe-take! (car mine) delay (lambda () (troubled? 'up 'both 'box-sleeps 'tuna-sleeps))))
-                  (lambda (bytes) (pipe-put! (cdr mine) bytes))
-                  (lambda () (pipe-close! (cdr mine)) (pipe-close! (car mine)))))))
-          (with-mutex m (when (eq? line mine) (act! (caller-connected! c (now)))))
-          (let loop ()
-            (let ([v (pipe-take! (cdr mine) delay (lambda () (troubled? 'down 'both 'tuna-sleeps)))])
-              (with-mutex m
-                (when (eq? line mine)
-                  (if (eof-object? v)
-                      (begin (set! line #f) (act! (caller-lost! c (now) #f)))
-                      (act! (caller-heard! c (now) v)))))
-              (unless (eof-object? v) (loop))))))))
+  (define (dial!) (set! line (make-line troubled? (lambda () server) hear!)))
+  (define (hear! mine event)
+    (with-mutex m
+      (when (eq? line mine)
+        (cond
+          [(eq? event 'connected) (act! (caller-connected! c (now)))]
+          [(eof-object? event) (set! line #f) (act! (caller-lost! c (now) #f))]
+          [else (act! (caller-heard! c (now) event))]))))
   (with-mutex ran-mutex (set! ran '()))
   (let loop ([n 1] [next (+ start 1)])
     (cond
@@ -106,7 +78,7 @@
            (set! deaths (cdr deaths))
            (with-mutex m
              (set! server (new-server))
-             (when line (pipe-close! (cdr line)))))
+             (when line (line-end! line))))
          (pause .1)
          (cond
            [(with-mutex m (and (> (- (now) start) schedule-seconds) (not (caller-wait c (now))))) (void)]

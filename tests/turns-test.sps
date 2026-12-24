@@ -2,7 +2,7 @@
 
 (define (parts-of o)
   (let loop ([found '()])
-    (let ([f (outgoing-next! o values)])
+    (let ([f (outgoing-next! o 0 values)])
       (if f
           (loop (cons (car ((make-frame-reader) f)) found))
           (reverse found)))))
@@ -10,42 +10,67 @@
 (define (numbers parts) (map (lambda (p) (vector-ref p 1)) parts))
 (define (message lane size) (vector 'send lane (make-bytevector size 7)))
 
-(test "messages take turns by the part, those of one job stay in order, and one that must not come late goes before all"
+(test "messages take turns by the part, a job that said nothing first, those of one job stay in order, and one that must not come late goes before all"
   (let ([o (make-outgoing)])
-    (outgoing-add! o (message 1 40000) #f)
-    (outgoing-add! o (message 2 20000) #f)
-    (outgoing-add! o (message 1 10) #f)
-    (outgoing-add! o (message 3 10) 5)
+    (outgoing-add! o (message 1 40000) #f #f)
+    (outgoing-add! o (message 2 20000) #f #f)
+    (outgoing-add! o (message 1 10) #f #f)
+    (outgoing-add! o (message 3 10) 5 #f)
     (let ([parts (parts-of o)])
-      (check-equal? '(in-time 1 2 1 2 1 1) (lanes parts))
+      (check-equal? '(in-time 2 1 2 1 1 1) (lanes parts))
       (check-equal? '(1 2 3 4 5 6 7) (numbers parts))
       (check-equal? '(5 #f #f #f #f #f #f) (map (lambda (p) (vector-ref p 5)) parts)))))
 
-(test "no more than 256 KB waits for an answer, but what must not come late goes all the same"
+(test "at first no more than 64 KB waits for an answer, but what must not come late goes all the same"
   (let ([o (make-outgoing)])
-    (outgoing-add! o (message 1 1000000) #f)
-    (let ([sent (length (parts-of o))])
-      (check-equal? 16 sent)
-      (check-equal? '() (parts-of o))
-      (outgoing-add! o (message 2 10) 5)
-      (check-equal? '(in-time) (lanes (parts-of o)))
-      (outgoing-received! o 3)
-      (check-equal? '(18 19 20) (numbers (parts-of o)))
-      ;; What was not received goes again, whatever the window.
-      (check-equal? '(4 5 6) (list-head (numbers (map (lambda (f) (car ((make-frame-reader) f))) (outgoing-frames o values))) 3)))))
+    (outgoing-add! o (message 1 1000000) #f #f)
+    (check-equal? '(1 2 3 4) (numbers (parts-of o)))
+    (check-equal? '() (parts-of o))
+    (outgoing-add! o (message 2 10) 5 #f)
+    (check-equal? '(in-time) (lanes (parts-of o)))))
 
-(test "a message taken back leaves its number behind, and what the other end had of it"
+(define (after-again o received) (outgoing-again! o received #t) (parts-of o))
+
+(test "on a new connection what the other end has not goes again, what must not come late first and no more than at first, and each part comes once"
+  (let ([o (make-outgoing)] [i (make-incoming)])
+    (define (take! part) (apply incoming-take! i (list-head (cdr (vector->list part)) 4)))
+    (outgoing-add! o (message 1 100000) #f #f)
+    (outgoing-add! o (message 2 30000) #f #f)
+    (outgoing-add! o (message 3 10) 5 #f)
+    (let ([parts (parts-of o)])
+      (check-equal? '(in-time 2 1 2 1 1) (lanes parts))
+      (for-each take! (list-head parts 2)))
+    (outgoing-add! o (message 4 10) 5 #f)
+    (let ([parts (after-again o 2)])
+      (check-equal? '((in-time 2 1 1 1 1) (3 4 5 6 7 8)) (list (lanes parts) (numbers parts)))
+      (let loop ([parts parts] [whole '()])
+        (cond
+          [(pair? parts) (loop (cdr parts) (append whole (filter values (list (take! (car parts))))))]
+          [(outgoing-empty? o) (check-equal? (list (message 4 10) (message 2 30000) (message 1 100000)) (map cbor->datum whole))]
+          [else
+           (outgoing-received! o (incoming-count i) #f)
+           (loop (parts-of o) whole)])))))
+
+(test "a message taken back leaves nothing behind that the other end had of it"
   (let ([o (make-outgoing)] [i (make-incoming)])
     (define (take! part)
       (case (vector-ref part 0)
         [(part) (let ([bytes (apply incoming-take! i (list-head (cdr (vector->list part)) 4))]) (and bytes (vector-ref (cbor->datum bytes) 1)))]
         [else (incoming-skip! i (vector-ref part 1) (vector-ref part 2)) 'skipped]))
-    (outgoing-add! o (message 1 40000) 0)
-    (outgoing-add! o (message 2 10) 0)
-    (let ([parts (parts-of o)])
-      (check-equal? '(#f) (map take! (list-head parts 1)))
-      (outgoing-received! o 1)
-      (check-equal? '(1 2) (map (lambda (m) (vector-ref m 1)) (outgoing-drop! o (lambda (e) #t))))
-      (outgoing-add! o (message 3 10) 1)
-      (check-equal? '(skipped skipped skipped) (map (lambda (f) (take! (car ((make-frame-reader) f)))) (outgoing-frames o values)))
-      (check-equal? '(3) (map take! (parts-of o))))))
+    (outgoing-add! o (message 1 40000) 0 #f)
+    (outgoing-add! o (message 2 10) 0 #f)
+    (check-equal? '(#f) (map take! (list-head (parts-of o) 1)))
+    (outgoing-again! o 1 #t)
+    (outgoing-drop! o (outgoing-in-time o))
+    (check-equal? '() (outgoing-in-time o))
+    (outgoing-add! o (message 3 10) 1 #f)
+    (check-equal? '(skipped 3) (map take! (parts-of o)))
+    ;; Those that have a number are taken back before it is known whether
+    ;; they came.
+    (outgoing-add! o (message 4 20000) 2 #f)
+    (map take! (list-head (parts-of o) 1))
+    (outgoing-drop! o (outgoing-in-time o))
+    (outgoing-add! o (message 5 10) 3 #f)
+    (check-equal? '(skipped 5) (map take! (after-again o (incoming-count i))))
+    (outgoing-received! o (incoming-count i) #f)
+    (check-equal? #t (outgoing-empty? o))))

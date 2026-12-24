@@ -1,4 +1,4 @@
-(import (chezscheme) (test) (remote-server calling) (remote-server link) (only (cbor) datum->cbor))
+(import (chezscheme) (test) (remote-server calling) (remote-server link) (only (cbor) cbor->datum datum->cbor))
 
 (define welcome (frame (vector 'welcome "a-server" 0 0)))
 
@@ -65,7 +65,7 @@
     (caller-say! c 5 (command 3) #f)
     (caller-lost! c 6 #f)
     (caller-connected! c 11)
-    (check-equal? '(late late up write write write) (kinds (caller-heard! c 11 welcome)))))
+    (check-equal? '(late late up write) (kinds (caller-heard! c 11 welcome)))))
 
 (test "a new server is told of nothing the old one was, and what no connection took is named"
   (let ([c (make-caller)])
@@ -90,3 +90,82 @@
     (check-equal? '((nonsense . 2)) (said (caller-heard! c 0 (part 2 2 (datum->cbor (vector 'end 1 #f))))))
     (caller-say! c 0 (command 3) #f)
     (check-equal? '((message . #(end 3 #f))) (said (caller-heard! c 0 (part 3 3 (datum->cbor (vector 'end 3 #f))))))))
+
+(define (key job v) (vector 'send job v))
+
+;; A caller whose jobs 1 and 2 run on a server that has all it was sent.
+(define (with-two-jobs)
+  (let ([c (make-caller)])
+    (caller-say! c 0 (command 1) #f)
+    (caller-say! c 0 (command 2) #f)
+    (caller-connected! c 0)
+    (caller-heard! c 0 welcome)
+    (caller-heard! c 0 (frame (vector 'received 2 0)))
+    c))
+
+;; The connection ends at FROM and another comes about at TO, where the
+;; server has RECEIVED parts.
+(define (reconnect! c from to received)
+  (caller-lost! c from #f)
+  (caller-connected! c to)
+  (caller-heard! c to (frame (vector 'welcome "a-server" received to 'answers-each-part))))
+
+;; The values that ACTIONS write as parts, and how many taken back.
+(define (written actions)
+  (map (lambda (a)
+         (let ([d (car ((make-frame-reader) (cdr a)))])
+           (if (eq? 'part (vector-ref d 0)) (vector-ref (cbor->datum (vector-ref d 4)) 2) (vector-ref d 0))))
+    (filter (lambda (a) (eq? 'write (car a))) actions)))
+
+(define (losses actions) (filter (lambda (a) (memq (car a) '(late unknown))) actions))
+
+(test "after a lost key its job is sent no other until the user goes on, also those said before he could hear of it; another job is"
+  (let ([c (with-two-jobs)])
+    (caller-lost! c 5 #f)
+    (caller-connected! c 8)
+    (check-equal? '() (caller-say! c 8 (key 1 "a") 8))
+    (check-equal? (list (cons 'late (key 1 "a"))) (losses (caller-tick! c 18)))
+    (check-equal? (list (cons 'late (key 1 "b"))) (caller-say! c 18 (key 1 "b") 18))
+    (check-equal? '() (caller-say! c 18 (key 2 "c") 18))
+    (check-equal? '("c") (written (reconnect! c 18 19 2)))
+    (check-equal? (list (cons 'late (key 1 "d"))) (caller-say! c 19 (key 1 "d") 19))
+    (check-equal? '() (caller-go-on! c 1))
+    (check-equal? '("e") (written (caller-say! c 20 (key 1 "e") 20)))))
+
+(test "one that no answer came for is given up with one that is late, so that what is typed after going on depends on neither"
+  (let ([c (with-two-jobs)])
+    (check-equal? '("a") (written (caller-say! c 1 (key 1 "a") 1)))
+    (caller-lost! c 6 #f)
+    (caller-say! c 6 (key 1 "b") 6)
+    (check-equal? (list (cons 'unknown (key 1 "a")) (cons 'late (key 1 "b"))) (losses (caller-tick! c 16)))
+    (caller-go-on! c 1)
+    (caller-say! c 17 (key 1 "c") 17)
+    (check-equal? '(skip "c") (written (reconnect! c 17 18 2)))))
+
+(test "keys on their way to a server that ended are not known to have been taken, others were not, and its jobs are sent no more"
+  (let ([c (with-two-jobs)])
+    (caller-say! c 1 (key 1 "a") 1)
+    (caller-lost! c 2 #f)
+    (caller-say! c 2 (key 1 "b") 2)
+    (caller-connected! c 6)
+    (check-equal? (list (cons 'unknown (key 1 "a")) (cons 'late (key 1 "b")) '(new-server) '(up))
+      (caller-heard! c 6 (frame (vector 'welcome "another" 0 0))))
+    (check-equal? (list (cons 'late (key 1 "c"))) (caller-say! c 6 (key 1 "c") 6))))
+
+(test "a key that had waited too long before it was said is not sent, and the connection stays"
+  (let ([c (with-two-jobs)])
+    (check-equal? (list (cons 'late (key 1 "a"))) (caller-say! c 12 (key 1 "a") 1))
+    (check-equal? (list (cons 'late (key 1 "b"))) (caller-say! c 12 (key 1 "b") 12))
+    (check-equal? '("c") (written (caller-say! c 12 (key 2 "c") 12)))))
+
+(test "what may be dropped is dropped when it is late with nobody told, nothing waits for the user, and it goes while keys are refused"
+  (let ([c (with-two-jobs)])
+    (caller-lost! c 1 #f)
+    (caller-say-or-drop! c 1 (key 1 "answer") 1)
+    (caller-connected! c 7)
+    (caller-say! c 7 (key 1 "a") 7)
+    (check-equal? '() (losses (caller-tick! c 11.5)))
+    (check-equal? '("a") (written (reconnect! c 11.5 12 2)))
+    (caller-say! c 12 (key 1 "late") 1)
+    (check-equal? '("answer") (written (caller-say-or-drop! c 12 (key 1 "answer") 12)))
+    (check-equal? '() (caller-say-or-drop! c 12 (key 3 "to no job") 12))))

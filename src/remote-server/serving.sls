@@ -6,11 +6,12 @@
     (sealed #t)
     (fields number by (mutable inputs) (mutable stopped?) (mutable waits?)))
 
-  ;; What one connection has yet to send. An answer that it is there goes
-  ;; ahead of everything, since the other end goes by it.
+  ;; What one connection has yet to send of its own: the welcome, and how
+  ;; far this end got, which goes ahead of everything else, since the other
+  ;; end goes by it.
   (define-record-type connection
     (sealed #t)
-    (fields send close (mutable pending) (mutable answer?) (mutable answered) (mutable unsaid)))
+    (fields send close (mutable welcome) answers))
 
   (define-record-type server
     (sealed #t)
@@ -42,7 +43,7 @@
 
   (define (say! s message)
     (with-server s
-      (outgoing-add! (server-outgoing s) message #f)
+      (outgoing-add! (server-outgoing s) message #f #f)
       (changed! s)))
 
   ;; Tells the user TEXT, of the server and no job.
@@ -51,7 +52,7 @@
       (cond
         [(fx= 0 (server-greeting s)) (server-notices-set! s (append (server-notices s) (list text)))]
         [else
-         (outgoing-add! (server-outgoing s) (vector 'notice 0 text) #f)
+         (outgoing-add! (server-outgoing s) (vector 'notice 0 text) #f #f)
          (changed! s)])))
 
   ;;; Connections
@@ -63,17 +64,19 @@
       (let next ()
         (cond
           [(not (current? s c)) #f]
-          [(connection-answer? c)
-           (connection-answer?-set! c #f)
-           (connection-answered-set! c (seconds))
-           (connection-unsaid-set! c 0)
-           (frame (vector 'received (incoming-count (server-incoming s)) ((server-clock s))))]
-          [(pair? (connection-pending c))
-           (let ([f (car (connection-pending c))])
-             (connection-pending-set! c (cdr (connection-pending c)))
-             f)]
-          [(outgoing-next! (server-outgoing s) #f)]
-          [else (wait s) (next)]))))
+          [(connection-welcome c) => (lambda (f) (connection-welcome-set! c #f) f)]
+          [else
+           (let* ([now (seconds)] [due (answers-due (connection-answers c))])
+             (cond
+               [(and due (>= now due))
+                (answers-given! (connection-answers c) now)
+                (frame (vector 'received (incoming-count (server-incoming s)) ((server-clock s))))]
+               [(outgoing-next! (server-outgoing s) now #f)]
+               [else
+                (if due
+                    (condition-wait (server-changed s) (server-mutex s) (make-time 'time-duration (exact (ceiling (* 1e9 (- due now)))) 0))
+                    (wait s))
+                (next)]))]))))
 
   (define (send-frames s c)
     (let loop ()
@@ -90,17 +93,18 @@
 
   ;; The highest greeting wins, since one sent through an older connection
   ;; may arrive after it.
-  (define (greeted s c greeting id received)
+  (define (greeted s c greeting id received answers-each-part?)
     (let ([old (with-server s
                  (and (not (server-leaving? s)) (> greeting (server-greeting s))
                       (let ([old (server-connection s)])
                         (server-greeting-set! s greeting)
-                        (if (equal? id (server-id s)) (outgoing-received! (server-outgoing s) received) (begin-again! s))
-                        (for-each (lambda (text) (outgoing-add! (server-outgoing s) (vector 'notice 0 text) #f)) (server-notices s))
+                        (let ([mine? (equal? id (server-id s))])
+                          (unless mine? (begin-again! s))
+                          (outgoing-again! (server-outgoing s) (if mine? received 0) answers-each-part?))
+                        (for-each (lambda (text) (outgoing-add! (server-outgoing s) (vector 'notice 0 text) #f #f)) (server-notices s))
                         (server-notices-set! s '())
-                        (connection-pending-set! c
-                          (cons (frame (vector 'welcome (server-id s) (incoming-count (server-incoming s)) ((server-clock s))))
-                                (outgoing-frames (server-outgoing s) #f)))
+                        (connection-welcome-set! c
+                          (frame (vector 'welcome (server-id s) (incoming-count (server-incoming s)) ((server-clock s)) answers-each-part)))
                         (server-connection-set! s c)
                         (changed! s)
                         (or old 'none))))])
@@ -110,7 +114,7 @@
   ;; Serves one connection to its end: RECEIVE returns the next bytes or
   ;; the end of file, SEND takes bytes and CLOSE ends both.
   (define (serve-connection! s receive send close)
-    (let ([c (make-connection send close '() #f 0 0)] [read-frames (make-frame-reader)])
+    (let ([c (make-connection send close #f (make-answers))] [read-frames (make-frame-reader)])
       ;; What comes after a part that came too late is not taken either:
       ;; the connection ends, and the greeting of the next one says how far
       ;; this end got.
@@ -118,23 +122,21 @@
         (and (or (not by) (<= number (incoming-count (server-incoming s))) (<= ((server-clock s)) by))
              (let ([whole (incoming-take! (server-incoming s) number lane last? bytes)])
                (when whole (heed! s (cbor->datum whole) by))
-               ;; An answer for each part would be hundreds for a large file.
-               (connection-unsaid-set! c (fx+ (connection-unsaid c) (bytevector-length bytes)))
-               (when (or last? (fx>= (connection-unsaid c) answer-bytes) (>= (seconds) (+ (connection-answered c) answer-seconds)))
-                 (connection-answer?-set! c #t))
+               (answers-part! (connection-answers c) bytes)
                (changed! s)
                #t)))
       ;; Whether to go on.
       (define (take! message)
         (case (vector-ref message 0)
           [(hello)
-           (and (greeted s c (vector-ref message 1) (vector-ref message 2) (vector-ref message 3))
+           (and (greeted s c (vector-ref message 1) (vector-ref message 2) (vector-ref message 3)
+                  (and (fx> (vector-length message) 4) (eq? answers-each-part (vector-ref message 4))))
                 (begin (fork-thread (lambda () (send-frames s c))) #t))]
           [(received)
            (with-server s
-             (and (current? s c) (begin (outgoing-received! (server-outgoing s) (vector-ref message 1)) (changed! s) #t)))]
+             (and (current? s c) (begin (outgoing-received! (server-outgoing s) (vector-ref message 1) (seconds)) (changed! s) #t)))]
           [(there?)
-           (with-server s (and (current? s c) (begin (connection-answer?-set! c #t) (changed! s) #t)))]
+           (with-server s (and (current? s c) (begin (answers-at-once! (connection-answers c)) (changed! s) #t)))]
           [(goodbye) (when (with-server s (current? s c)) (leave-when-done! s void)) #f]
           ;; From the next run of a Tuna that died, or from one that gave
           ;; this server up, so it needs no greeting. The answer says that
@@ -145,7 +147,7 @@
              (and (current? s c)
                   (begin
                     (incoming-skip! (server-incoming s) (vector-ref message 1) (vector-ref message 2))
-                    (connection-answer?-set! c #t)
+                    (answers-at-once! (connection-answers c))
                     (changed! s)
                     #t)))]
           [(part) (with-server s (and (current? s c) (apply take-part! (cdr (vector->list message)))))]
