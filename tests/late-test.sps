@@ -32,6 +32,9 @@
 (define (run deaths?)
   (define m (make-mutex))
   (define c (make-caller))
+  ;; By the clock, since a computer slow to wake a thread takes few turns
+  ;; of the loop below.
+  (define deaths (if deaths? (list-sort < (list (random (inexact schedule-seconds)) (random (inexact schedule-seconds)))) '()))
   (define start (now))
   (define troubles (random-troubles))
   (define (troubled? . kinds)
@@ -99,7 +102,8 @@
                (set! all (cons (make-asked n command? at) all))
                (act! (caller-say! c at (vector 'start n '() '() worker n (random-bytes (if (= 0 (random 6)) 60000 (random 200))))
                        (and command? at))))))
-         (when (and deaths? (= 0 (random 500)))
+         (when (and (pair? deaths) (>= (- (now) start) (car deaths)))
+           (set! deaths (cdr deaths))
            (with-mutex m
              (set! server (new-server))
              (when line (pipe-close! (cdr line)))))

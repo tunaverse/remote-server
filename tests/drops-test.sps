@@ -7,6 +7,9 @@
   (define m (make-mutex))
   (define c (make-caller))
   (define cuts (map (lambda (i) (cons (* (+ i 1) 20.0) (random 18.0))) (iota (- (quotient schedule-seconds 20) 1))))
+  ;; By the clock, since a computer slow to wake a thread takes few turns
+  ;; of the loop below.
+  (define deaths (if deaths? (list-sort < (list (random (inexact schedule-seconds)) (random (inexact schedule-seconds)))) '()))
   (define start (now))
   (define one-way (random 3))
   (define (cut? way)
@@ -16,7 +19,10 @@
              (exists (lambda (cut) (<= (car cut) t (+ (car cut) (cdr cut)))) cuts)))))
   (define server (make-server void now install-in-memory!))
   (define line #f)                      ; the caller's connection: (up . down)
-  (define asked '()) (define answered '()) (define dead 0) (define dials 0) (define events '()) (define up? #f)
+  (define asked '()) (define answered '()) (define dials 0) (define events '()) (define up? #f)
+  (define serving #f)                   ; the server that LINE leads to
+  (define welcomed-by #f)
+  (define replaced 0) (define told 0) (define failed 0)
   (define (act! actions)
     (for-each
       (lambda (a)
@@ -30,9 +36,12 @@
                [(result) (set! answered (cons (cons (vector-ref d 1) (vector-ref d 2)) answered))]
                [(end) (set! events (cons (vector-ref d 1) events))]))]
           [(new-server failed)
-           (set! dead (+ dead 1))
+           (if (eq? (car a) 'failed) (set! failed (+ failed 1)) (set! told (+ told 1)))
            (set! asked (filter (lambda (j) (memv (car j) events)) asked))]
-          [(up) (set! up? #t)]
+          [(up)
+           (set! up? #t)
+           (when (and welcomed-by (not (eq? welcomed-by serving))) (set! replaced (+ replaced 1)))
+           (set! welcomed-by serving)]
           [(waiting) (set! up? #f)]))
       actions))
   (define (dial!)
@@ -44,6 +53,7 @@
           (pipe-put! (cdr mine) 'login)
           (let ([ready (pipe-take! (cdr mine) (lambda () .8) (cut? 0))])
             (let ([s server])
+              (with-mutex m (when (eq? line mine) (set! serving s)))
               (fork-thread
                 (lambda ()
                   (serve-connection! s (lambda () (pipe-take! (car mine) (lambda () .1) (cut? 1))) (lambda (bv) (pipe-put! (cdr mine) bv))
@@ -65,7 +75,8 @@
         (let ([input (random-bytes (if (= 0 (random 5)) 200000 (random 200)))])
           (set! asked (cons (list n n input) asked))
           (act! (caller-say! c (now) (vector 'start n '() '() worker n input) #f)))))
-    (when (and deaths? (= 0 (random 400)))
+    (when (and (pair? deaths) (>= (- (now) start) (car deaths)))
+      (set! deaths (cdr deaths))
       ;; The connection ends as its server does.
       (with-mutex m
         (set! server (make-server void now install-in-memory!))
@@ -79,8 +90,7 @@
         [ask? (loop (+ n 1) (+ (now) (random 6.0)))]
         [else (loop n next)])))
   (with-mutex m
-    (list dials dead
-      (length asked)
+    (list dials failed replaced told
       ;; Every job asked and not lost with its server has ended once, with one answer, its own.
       (for-all
         (lambda (j)
@@ -95,13 +105,14 @@
     (if (= i 12)
         (check-equal? #t (> dials 24))
         (let ([r (run 100 #f)])
-          (check-equal? '(0 #t #t) (list (cadr r) (cadddr r) (list-ref r 4)))
+          (check-equal? '(0 0 0 #t #t) (cdr r))
           (loop (+ i 1) (+ dials (car r)))))))
 
 (test "when the server itself ends now and then, the caller is told, and every job of the servers that lived is answered once"
-  (let loop ([i 0] [dead 0])
+  (let loop ([i 0] [all-replaced 0])
     (if (= i 12)
-        (check-equal? #t (> dead 5))
-        (let ([r (run 100 #t)])
-          (check-equal? '(#t #t) (list (cadddr r) (list-ref r 4)))
-          (loop (+ i 1) (+ dead (cadr r)))))))
+        (check-equal? #t (> all-replaced 5))
+        (let-values ([(replaced told . answered) (apply values (cddr (run 100 #t)))])
+          (check-equal? replaced told)
+          (check-equal? '(#t #t) answered)
+          (loop (+ i 1) (+ all-replaced replaced))))))
