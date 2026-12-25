@@ -89,11 +89,13 @@
 
   ;; What the answers on one connection tell of its line: the bytes that
   ;; arrived, the shortest trip of a part and its answer, and how much may
-  ;; be on its way, each with the time it was measured.
+  ;; be on its way, each with the time it was measured. QUEUED is the last
+  ;; number that may have waited behind a transfer, while the trip is
+  ;; measured anew.
   (define-record-type line
     (sealed #t)
-    (fields (mutable arrived) (mutable trip) (mutable trip-at) (mutable ahead) (mutable ahead-at))
-    (protocol (lambda (new) (lambda () (new 0 #f 0 first-ahead 0)))))
+    (fields (mutable arrived) (mutable trip) (mutable trip-at) (mutable queued) (mutable ahead) (mutable ahead-at))
+    (protocol (lambda (new) (lambda () (new 0 #f 0 #f first-ahead 0)))))
 
   ;; One direction's messages, cut into parts. A part gets its number as it
   ;; is written, and is kept until the other end has said that it has it.
@@ -166,12 +168,17 @@
     (entry->frame e deadline))
 
   ;; While the queue on the line is never empty no trip is the shortest, so
-  ;; now and then nothing is written until all has arrived.
+  ;; now and then nothing is written until all that may have queued has
+  ;; arrived. Keys go on meanwhile and may never pause, and those written
+  ;; once the transfer is through met no queue, so they are not waited for.
   (define (room? o now)
-    (let ([l (outgoing-line o)] [on-its-way (outgoing-unanswered o)])
+    (let ([l (outgoing-line o)] [on-its-way (outgoing-unanswered o)] [kept (queue-front (outgoing-kept o))])
       (define (old? at) (> now (+ at measure-seconds)))
       (when (old? (line-ahead-at l)) (line-ahead-set! l (fxmin first-ahead (line-ahead l))))
-      (when (and (fx= 0 on-its-way) (old? (line-trip-at l))) (line-trip-set! l #f))
+      (cond
+        [(not (old? (line-trip-at l))) (line-queued-set! l #f)]
+        [(and (not (line-queued l)) (for-all entry-asked kept)) (line-queued-set! l (outgoing-last o))])
+      (when (and (line-queued l) (or (null? kept) (> (entry-number (car kept)) (line-queued l)))) (line-trip-set! l #f))
       (if (outgoing-answers-each-part? o)
           (and (fx< on-its-way (line-ahead l)) (not (and (line-trip l) (old? (line-trip-at l)))))
           ;; An older end answers only each 64 KB, which is too seldom to
@@ -199,7 +206,11 @@
       (for-each (lambda (e) (entry-number-set! e #f)) (queue-front (outgoing-kept o)))
       (queue-replace! (outgoing-kept o) '())
       (put-back! (outgoing-urgent o) urgent)
-      (for-each (lambda (e) (put-back! (lane-entries (lane-of! o (entry-lane e))) (list e))) (reverse others)))
+      (let loop ([others others])
+        (unless (null? others)
+          (let*-values ([(lane) (entry-lane (car others))] [(its rest) (partition (lambda (e) (eqv? lane (entry-lane e))) others)])
+            (loop rest)
+            (put-back! (lane-entries (lane-of! o lane)) its)))))
     (outgoing-last-set! o number)
     (outgoing-unanswered-set! o 0)
     (outgoing-line-set! o (make-line))
